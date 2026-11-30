@@ -57,6 +57,19 @@ def get_team_goal_rates(team_id, is_home):
     avg_conceded = np.mean(conceded) if conceded else 1.15
     return float(avg_scored), float(avg_conceded)
 
+def odds_to_xg(home_frac, away_frac):
+    # Convert Hollywoodbets fractional odds (e.g., 2.50 -> 3.50 decimal) to xG
+    h_dec = home_frac + 1.0
+    a_dec = away_frac + 1.0
+    p_home = 1.0 / h_dec
+    p_away = 1.0 / a_dec
+    total_p = p_home + p_away
+    share_home = p_home / total_p if total_p > 0 else 0.5
+    # Map win share onto a realistic 2.65 total goals baseline
+    home_xg = max(0.35, min(3.5, 2.65 * share_home))
+    away_xg = max(0.35, min(3.5, 2.65 * (1.0 - share_home)))
+    return home_xg, away_xg
+
 def predict_margins(home_xg, away_xg, max_goals=6):
     home_probs = [poisson.pmf(i, home_xg) for i in range(max_goals)]
     away_probs = [poisson.pmf(j, away_xg) for j in range(max_goals)]
@@ -100,77 +113,132 @@ def predict_margins(home_xg, away_xg, max_goals=6):
     top_scores = sorted(scorelines, key=lambda x: x[1], reverse=True)[:3]
     return margins, top_scores, outcome_probs
 
-def filter_challenge_round(fixtures, raw_paste):
-    if not raw_paste.strip():
-        return fixtures
-
-    cleaned = re.sub(r"\([^)]*\)", "", raw_paste)
-    lines = [line.strip() for line in cleaned.splitlines() if len(line.strip()) > 2]
-    candidates = []
+def parse_hollywoodbets_paste(raw_paste):
+    parsed_matches = []
+    lines = [line.strip() for line in raw_paste.splitlines() if len(line.strip()) > 3]
+    pattern = re.compile(
+        r"^(.*?)\s*(?:\((\d+(?:\.\d+)?)\))?\s+vs\.?\s+(.*?)\s*(?:\((\d+(?:\.\d+)?)\))?$",
+        re.IGNORECASE
+    )
     for line in lines:
-        parts = re.split(r"\s+vs\.?\s+|\s+v\s+|\s+-\s+", line, flags=re.IGNORECASE)
-        for p in parts:
-            p_clean = re.sub(r"\bFC\b", "", p.strip(" -–—:•|")).strip()
-            if len(p_clean) > 2:
-                candidates.append(p_clean)
+        m = pattern.match(line)
+        if m:
+            home_name = m.group(1).strip(" -–—:•|")
+            home_odd = float(m.group(2)) if m.group(2) else None
+            away_name = m.group(3).strip(" -–—:•|")
+            away_odd = float(m.group(4)) if m.group(4) else None
+            if len(home_name) > 2 and len(away_name) > 2:
+                parsed_matches.append({
+                    "home": home_name,
+                    "away": away_name,
+                    "home_odd": home_odd,
+                    "away_odd": away_odd
+                })
+    return parsed_matches
 
-    api_team_map = {}
-    for m in fixtures:
-        api_team_map[m["homeTeam"]["name"].lower()] = m
-        api_team_map[m["awayTeam"]["name"].lower()] = m
+def find_api_fixture(home_name, away_name, fixtures):
+    api_map = {}
+    for f in fixtures:
+        api_map[f["homeTeam"]["name"].lower()] = f
+        api_map[f["awayTeam"]["name"].lower()] = f
+    api_names = list(api_map.keys())
 
-    api_names = list(api_team_map.keys())
-    matched, seen_ids = [], set()
-
-    for cand in candidates:
-        cand_lower = cand.lower()
-        direct = [name for name in api_names if cand_lower in name or name in cand_lower]
-        best_name = min(direct, key=len) if direct else (
-            difflib.get_close_matches(cand_lower, api_names, n=1, cutoff=0.60) or [None]
-        )[0]
-        if best_name:
-            fix = api_team_map[best_name]
-            if fix["id"] not in seen_ids:
-                seen_ids.add(fix["id"])
-                matched.append(fix)
-
-    return matched
+    for cand in (home_name, away_name):
+        c_clean = re.sub(r"\b(FC|WFC|SK|FK|AS|US|BC)\b", "", cand, flags=re.IGNORECASE).strip().lower()
+        direct = [n for n in api_names if c_clean in n or n in c_clean]
+        if direct:
+            return api_map[min(direct, key=len)]
+        close = difflib.get_close_matches(c_clean, api_names, n=1, cutoff=0.62)
+        if close:
+            return api_map[close[0]]
+    return None
 
 st.title("⚽ Soccer Challenge Hub")
+
+if "analyze_clicked" not in st.session_state:
+    st.session_state.analyze_clicked = False
+
 selected_date = st.date_input("Round Start Date (Loads 2-Day Window)", datetime.today())
-fixtures = get_two_day_fixtures(selected_date)
+api_fixtures = get_two_day_fixtures(selected_date)
 
-with st.expander("📋 Filter Hollywood Soccer Challenge Round", expanded=True):
-    pasted_card = st.text_area("Paste your Hollywoodbets fixture list here:", height=120)
+with st.expander("📋 Paste Punters Soccer Challenge Matches", expanded=True):
+    pasted_card = st.text_area(
+        "Paste your Hollywoodbets fixture list here:",
+        height=140,
+        placeholder="e.g.\nGOZTEPE IZMIR (2.50) vs TRABZONSPOR (0.90)\nUS Lecce vs Atalanta BC"
+    )
+    col1, col2 = st.columns(2)
+    if col1.button("⚡ Analyze Challenge Matches", type="primary", use_container_width=True):
+        st.session_state.analyze_clicked = True
+    if col2.button("Show API Fixtures", use_container_width=True):
+        st.session_state.analyze_clicked = False
 
-active_fixtures = filter_challenge_round(fixtures, pasted_card)
-st.info(f"Showing {len(active_fixtures)} matches (out of {len(fixtures)} loaded).")
+if st.session_state.analyze_clicked and pasted_card.strip():
+    challenge_list = parse_hollywoodbets_paste(pasted_card)
+    if not challenge_list:
+        st.warning("Could not find 'Team A vs Team B' lines. Make sure each match has 'vs' between the teams.")
+    else:
+        st.success(f"Loaded {len(challenge_list)} Punters Challenge matches!")
+        summary_rows = []
+        computed_cards = []
 
-for idx, match in enumerate(active_fixtures, start=1):
-    home = match["homeTeam"]["name"]
-    away = match["awayTeam"]["name"]
-    comp = match["competition"]["name"]
-    utc_dt = match["utcDate"][:16].replace("T", " ")
+        with st.spinner("Calculating Poisson margins & value edges..."):
+            for idx, item in enumerate(challenge_list, start=1):
+                api_match = find_api_fixture(item["home"], item["away"], api_fixtures)
 
-    with st.container(border=True):
-        st.caption(f"Match #{idx} • {comp} | 🕒 {utc_dt} UTC")
-        st.subheader(f"{home} vs {away}")
+                if api_match:
+                    h_att, h_def = get_team_goal_rates(api_match["homeTeam"]["id"], is_home=True)
+                    a_att, a_def = get_team_goal_rates(api_match["awayTeam"]["id"], is_home=False)
+                    home_xg = (h_att + a_def) / 2
+                    away_xg = (a_att + h_def) / 2
+                    source_tag = f"API Stats • {api_match['competition']['name']}"
+                elif item["home_odd"] is not None and item["away_odd"] is not None:
+                    home_xg, away_xg = odds_to_xg(item["home_odd"], item["away_odd"])
+                    source_tag = f"Odds Model • H ({item['home_odd']:.2f}) vs A ({item['away_odd']:.2f})"
+                else:
+                    home_xg, away_xg = 1.35, 1.15
+                    source_tag = "Baseline Model (No API stats or odds)"
 
-        if st.button("Run Poisson Model", key=f"pred_{match['id']}"):
-            h_att, h_def = get_team_goal_rates(match["homeTeam"]["id"], is_home=True)
-            a_att, a_def = get_team_goal_rates(match["awayTeam"]["id"], is_home=False)
-            home_xg = (h_att + a_def) / 2
-            away_xg = (a_att + h_def) / 2
-            margins, top_scores, outcome_probs = predict_margins(home_xg, away_xg)
+                margins, top_scores, outcome_probs = predict_margins(home_xg, away_xg)
+                best_margin, best_prob = max(margins.items(), key=lambda x: x[1])
+                top_score, top_score_prob = top_scores[0]
 
-            best_margin, best_prob = max(margins.items(), key=lambda x: x[1])
-            c1, c2 = st.columns(2)
-            c1.metric("Top Margin Pick", best_margin, f"{best_prob*100:.1f}%")
-            c2.metric("Expected Goals (xG)", f"{home_xg:.2f} - {away_xg:.2f}")
+                # Value check against pasted Hollywoodbets fractional odds
+                value_tag = "-"
+                if item["home_odd"] is not None:
+                    imp_h = 1.0 / (item["home_odd"] + 1.0)
+                    if outcome_probs["Home"] - imp_h >= 0.05:
+                        value_tag = f"🔥 1 ({item['home_odd']:.2f})"
+                if item["away_odd"] is not None and value_tag == "-":
+                    imp_a = 1.0 / (item["away_odd"] + 1.0)
+                    if outcome_probs["Away"] - imp_a >= 0.05:
+                        value_tag = f"🔥 2 ({item['away_odd']:.2f})"
 
-            o_cols = st.columns(3)
-            o_cols[0].metric("Home (1)", f"{outcome_probs['Home']*100:.0f}%")
-            o_cols[1].metric("Draw (X)", f"{outcome_probs['Draw']*100:.0f}%")
-            o_cols[2].metric("Away (2)", f"{outcome_probs['Away']*100:.0f}%")
+                summary_rows.append({
+                    "#": idx,
+                    "Match": f"{item['home']} vs {item['away']}",
+                    "Top Pick": f"{best_margin} ({best_prob*100:.0f}%)",
+                    "Value": value_tag,
+                    "Score": f"{top_score} ({top_score_prob*100:.0f}%)"
+                })
+                computed_cards.append((idx, item, source_tag, home_xg, away_xg, margins, top_scores, outcome_probs, best_margin, best_prob))
 
-            st.bar_chart(margins)
+        st.subheader("⚡ Quick Picks Summary")
+        st.dataframe(pd.DataFrame(summary_rows), hide_index=True, use_container_width=True)
+        st.divider()
+
+        for idx, item, source_tag, home_xg, away_xg, margins, top_scores, outcome_probs, best_margin, best_prob in computed_cards:
+            with st.container(border=True):
+                st.caption(f"Match #{idx} • {source_tag}")
+                st.subheader(f"{item['home']} vs {item['away']}")
+
+                c1, c2 = st.columns(2)
+                c1.metric("Top Margin Pick", best_margin, f"{best_prob*100:.1f}%")
+                c2.metric("Expected Goals (xG)", f"{home_xg:.2f} - {away_xg:.2f}")
+
+                o_cols = st.columns(3)
+                o_cols[0].metric("Home (1)", f"{outcome_probs['Home']*100:.0f}%")
+                o_cols[1].metric("Draw (X)", f"{outcome_probs['Draw']*100:.0f}%")
+                o_cols[2].metric("Away (2)", f"{outcome_probs['Away']*100:.0f}%")
+
+
