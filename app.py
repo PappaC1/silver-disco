@@ -11,7 +11,8 @@ st.set_page_config(page_title="Soccer Challenge Hub", layout="centered")
 
 API_KEY = st.secrets["FOOTBALL_DATA_KEY"]
 HEADERS = {"X-Auth-Token": API_KEY}
-BASE_URL = "https://football-data.org"
+BASE_URL = "https://api.football-data.org/v4"
+
 
 @st.cache_data(ttl=3600)
 def get_two_day_fixtures(start_date):
