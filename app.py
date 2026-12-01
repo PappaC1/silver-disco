@@ -251,7 +251,7 @@ if st.session_state.analyze_clicked and pasted_card.strip():
                 c1.metric("Top Margin Pick", best_margin, f"{best_prob*100:.1f}%")
                 c2.metric("Expected Goals (xG)", f"{home_xg:.2f} - {away_xg:.2f}")
 
-                  o_cols = st.columns(3)
+                o_cols = st.columns(3)
                 for col, (lbl, code) in zip(o_cols, [("Home", "1"), ("Draw", "X"), ("Away", "2")]):
                     col.metric(f"{lbl} ({code})", f"{outcome_probs[lbl]*100:.0f}%")
 
@@ -290,7 +290,7 @@ else:
                 c1.metric("Top Margin Pick", best_margin, f"{best_prob*100:.1f}%")
                 c2.metric("Expected Goals (xG)", f"{home_xg:.2f} - {away_xg:.2f}")
 
-                  o_cols = st.columns(3) 
+                o_cols = st.columns(3) 
                 for col, (lbl, code) in zip(o_cols, [("Home", "1"), ("Draw", "X"), ("Away", "2")]):
                     col.metric(f"{lbl} ({code})", f"{outcome_probs[lbl]*100:.0f}%")
 
