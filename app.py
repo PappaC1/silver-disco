@@ -58,14 +58,12 @@ def get_team_goal_rates(team_id, is_home):
     return float(avg_scored), float(avg_conceded)
 
 def odds_to_xg(home_frac, away_frac):
-    # Convert Hollywoodbets fractional odds (e.g., 2.50 -> 3.50 decimal) to xG
     h_dec = home_frac + 1.0
     a_dec = away_frac + 1.0
     p_home = 1.0 / h_dec
     p_away = 1.0 / a_dec
     total_p = p_home + p_away
     share_home = p_home / total_p if total_p > 0 else 0.5
-    # Map win share onto a realistic 2.65 total goals baseline
     home_xg = max(0.35, min(3.5, 2.65 * share_home))
     away_xg = max(0.35, min(3.5, 2.65 * (1.0 - share_home)))
     return home_xg, away_xg
@@ -112,6 +110,13 @@ def predict_margins(home_xg, away_xg, max_goals=6):
 
     top_scores = sorted(scorelines, key=lambda x: x[1], reverse=True)[:3]
     return margins, top_scores, outcome_probs
+
+def check_draw_alert(home_xg, away_xg, outcome_probs):
+    xg_gap = abs(home_xg - away_xg)
+    draw_prob = outcome_probs["Draw"]
+    if xg_gap <= 0.25 and draw_prob >= 0.26:
+        return True, f"⚖️ DRAW ({draw_prob*100:.0f}%)"
+    return False, ""
 
 def parse_hollywoodbets_paste(raw_paste):
     parsed_matches = []
@@ -182,7 +187,7 @@ if st.session_state.analyze_clicked and pasted_card.strip():
         summary_rows = []
         computed_cards = []
 
-        with st.spinner("Calculating Poisson margins & value edges..."):
+        with st.spinner("Calculating Poisson margins, Draw alerts & value edges..."):
             for idx, item in enumerate(challenge_list, start=1):
                 api_match = find_api_fixture(item["home"], item["away"], api_fixtures)
 
@@ -202,43 +207,43 @@ if st.session_state.analyze_clicked and pasted_card.strip():
                 margins, top_scores, outcome_probs = predict_margins(home_xg, away_xg)
                 best_margin, best_prob = max(margins.items(), key=lambda x: x[1])
                 top_score, top_score_prob = top_scores[0]
+                is_draw_alert, draw_badge = check_draw_alert(home_xg, away_xg, outcome_probs)
 
-                # Value check against pasted Hollywoodbets fractional odds
-                value_tag = "-"
+                # Value & Tight-Match Draw Alert tag
+                alert_tags = []
+                if is_draw_alert:
+                    alert_tags.append(draw_badge)
+
                 if item["home_odd"] is not None:
                     imp_h = 1.0 / (item["home_odd"] + 1.0)
                     if outcome_probs["Home"] - imp_h >= 0.05:
-                        value_tag = f"🔥 1 ({item['home_odd']:.2f})"
-                if item["away_odd"] is not None and value_tag == "-":
+                        alert_tags.append(f"🔥 1 ({item['home_odd']:.2f})")
+                if item["away_odd"] is not None:
                     imp_a = 1.0 / (item["away_odd"] + 1.0)
                     if outcome_probs["Away"] - imp_a >= 0.05:
-                        value_tag = f"🔥 2 ({item['away_odd']:.2f})"
+                        alert_tags.append(f"🔥 2 ({item['away_odd']:.2f})")
+
+                alert_display = " | ".join(alert_tags) if alert_tags else "-"
 
                 summary_rows.append({
                     "#": idx,
                     "Match": f"{item['home']} vs {item['away']}",
                     "Top Pick": f"{best_margin} ({best_prob*100:.0f}%)",
-                    "Value": value_tag,
+                    "Alert / Value": alert_display,
                     "Score": f"{top_score} ({top_score_prob*100:.0f}%)"
                 })
-                computed_cards.append((idx, item, source_tag, home_xg, away_xg, margins, top_scores, outcome_probs, best_margin, best_prob))
+                computed_cards.append((idx, item, source_tag, home_xg, away_xg, margins, top_scores, outcome_probs, best_margin, best_prob, is_draw_alert))
 
-        st.subheader("⚡ Quick Picks Summary")
+        st.subheader("⚡ Quick Picks & Draw Alerts")
         st.dataframe(pd.DataFrame(summary_rows), hide_index=True, use_container_width=True)
         st.divider()
 
-        for idx, item, source_tag, home_xg, away_xg, margins, top_scores, outcome_probs, best_margin, best_prob in computed_cards:
+        for idx, item, source_tag, home_xg, away_xg, margins, top_scores, outcome_probs, best_margin, best_prob, is_draw_alert in computed_cards:
             with st.container(border=True):
                 st.caption(f"Match #{idx} • {source_tag}")
                 st.subheader(f"{item['home']} vs {item['away']}")
 
-                c1, c2 = st.columns(2)
-                c1.metric("Top Margin Pick", best_margin, f"{best_prob*100:.1f}%")
-                c2.metric("Expected Goals (xG)", f"{home_xg:.2f} - {away_xg:.2f}")
+                if is_draw_alert:
 
-                o_cols = st.columns(3)
-                o_cols[0].metric("Home (1)", f"{outcome_probs['Home']*100:.0f}%")
-                o_cols[1].metric("Draw (X)", f"{outcome_probs['Draw']*100:.0f}%")
-                o_cols[2].metric("Away (2)", f"{outcome_probs['Away']*100:.0f}%")
 
 
