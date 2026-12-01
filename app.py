@@ -242,6 +242,55 @@ if st.session_state.analyze_clicked and pasted_card.strip():
                 st.caption(f"Match #{idx} • {source_tag}")
                 st.subheader(f"{item['home']} vs {item['away']}")
 
-                 if is_draw_alert:
-                 st.warning(f"**⚖️ TIGHT-MATCH DRAW ALERT:** xG gap is only {abs(home_xg - away_xg):.2f} goals ({outcome_probs['Draw']*100:.0f}% Draw chance) — high-value Draw candidate!")
+                if is_draw_alert:
+                    st.warning(f"**⚖️ TIGHT-MATCH DRAW ALERT:** xG gap is only {abs(home_xg - away_xg):.2f} goals ({outcome_probs['Draw']*100:.0f}% Draw chance) — high-value Draw candidate!")
 
+                c1, c2 = st.columns(2)
+                c1.metric("Top Margin Pick", best_margin, f"{best_prob*100:.1f}%")
+                c2.metric("Expected Goals (xG)", f"{home_xg:.2f} - {away_xg:.2f}")
+
+                o_cols = st.columns(3)
+                o_cols.metric("Home (1)", f"{outcome_probs['Home']*100:.0f}%")
+                o_cols.metric("Draw (X)", f"{outcome_probs['Draw']*100:.0f}%")
+                o_cols.metric("Away (2)", f"{outcome_probs['Away']*100:.0f}%")
+
+                st.write("**Top 3 Most Likely Scorelines:**")
+                s_cols = st.columns(3)
+                for s_idx, (sc, pr) in enumerate(top_scores):
+                    s_cols[s_idx].metric(sc, f"{pr*100:.1f}%")
+
+                st.bar_chart(margins)
+else:
+    st.info(f"Loaded {len(api_fixtures)} top-tier API matches. Paste your Punters Challenge list above and tap 'Analyze Challenge Matches'.")
+    for idx, match in enumerate(api_fixtures, start=1):
+        home = match["homeTeam"]["name"]
+        away = match["awayTeam"]["name"]
+        comp = match["competition"]["name"]
+        utc_dt = match["utcDate"][:16].replace("T", " ")
+
+        with st.container(border=True):
+            st.caption(f"Match #{idx} • {comp} | 🕒 {utc_dt} UTC")
+            st.subheader(f"{home} vs {away}")
+
+            if st.button("Run Poisson Model", key=f"pred_{match['id']}"):
+                h_att, h_def = get_team_goal_rates(match["homeTeam"]["id"], is_home=True)
+                a_att, a_def = get_team_goal_rates(match["awayTeam"]["id"], is_home=False)
+                home_xg = (h_att + a_def) / 2
+                away_xg = (a_att + h_def) / 2
+                margins, top_scores, outcome_probs = predict_margins(home_xg, away_xg)
+                is_draw_alert, _ = check_draw_alert(home_xg, away_xg, outcome_probs)
+
+                if is_draw_alert:
+                    st.warning(f"**⚖️ TIGHT-MATCH DRAW ALERT:** xG gap is only {abs(home_xg - away_xg):.2f} goals ({outcome_probs['Draw']*100:.0f}% Draw chance) — high-value Draw candidate!")
+
+                best_margin, best_prob = max(margins.items(), key=lambda x: x)
+                c1, c2 = st.columns(2)
+                c1.metric("Top Margin Pick", best_margin, f"{best_prob*100:.1f}%")
+                c2.metric("Expected Goals (xG)", f"{home_xg:.2f} - {away_xg:.2f}")
+
+                o_cols = st.columns(3)
+                o_cols.metric("Home (1)", f"{outcome_probs['Home']*100:.0f}%")
+                o_cols.metric("Draw (X)", f"{outcome_probs['Draw']*100:.0f}%")
+                o_cols.metric("Away (2)", f"{outcome_probs['Away']*100:.0f}%")
+
+                st.bar_chart(margins)
