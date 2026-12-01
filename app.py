@@ -114,9 +114,10 @@ def predict_margins(home_xg, away_xg, max_goals=6):
 def check_draw_alert(home_xg, away_xg, outcome_probs):
     xg_gap = abs(home_xg - away_xg)
     draw_prob = outcome_probs["Draw"]
-    if xg_gap <= 0.25 and draw_prob >= 0.26:
+    if xg_gap <= 0.35 and draw_prob >= 0.24:
         return True, f"⚖️ DRAW ({draw_prob*100:.0f}%)"
     return False, ""
+
 
 def parse_hollywoodbets_paste(raw_paste):
     parsed_matches = []
